@@ -1,5 +1,5 @@
-# Builds Advanced MKV Muxer with Nuitka and attaches the results to a draft
-# GitHub release.
+# Builds Advanced MKV Muxer with Nuitka and publishes a GitHub release with the
+# built artifacts, checksums and an automatically generated changelog.
 #
 # A run starts when a version tag (``v2.4.2`` or ``2.4.2``) is pushed and the
 # tagged commit is reachable from ``main``. Four artifacts are produced:
@@ -9,8 +9,10 @@
 #   linux/tarball     - the standalone build as a .tar.gz
 #   linux/appimage    - the standalone build wrapped in an AppImage
 #
-# The release is created as a draft by the final job, which only runs after all
-# four builds succeeded. Nothing is published automatically.
+# The final job updates CHANGELOG.md with the commits since the previous
+# release, renders the download/changelog release notes and publishes the
+# release with all built files plus SHA256SUMS.txt. It only runs after all four
+# builds succeeded.
 name: Release
 
 on:
@@ -389,15 +391,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  draft-release:
-    name: Create draft release
+  publish-release:
+    name: Publish release
     needs:
       - prepare
       - build
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ github.ref_name }}
     steps:
+      - name: Check out main with full history and tags
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch all tags
+        run: git fetch --force --tags origin
+
       - name: Download the build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -410,11 +422,47 @@ jobs:
           # portable archive into a directory and makes the release step fail.
           skip-decompress: true
 
-      - name: Create the draft release
+      - name: Update CHANGELOG.md and render release notes
+        run: |
+          set -euo pipefail
+          python scripts/release_changelog.py \
+            --tag "${TAG}" \
+            --version "${VERSION}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --ref "${TAG}" \
+            --changelog CHANGELOG.md \
+            --notes-output release-notes.md
+
+      - name: Commit the changelog update
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- CHANGELOG.md; then
+            echo "CHANGELOG.md is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "chore(release): update CHANGELOG for ${TAG}"
+          git fetch origin main
+          git push origin HEAD:main
+
+      - name: Prepare checksummed release assets
+        run: |
+          set -euo pipefail
+          cp CHANGELOG.md release-assets/CHANGELOG.md
+          (
+            cd release-assets
+            shopt -s nullglob
+            files=(*.zip *.exe *.tar.gz *.AppImage CHANGELOG.md)
+            sha256sum "${files[@]}" | sort -k2 > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
@@ -432,6 +480,8 @@ jobs:
             "${APP_SLUG}-${VERSION}-windows-x64-setup.exe"
             "${APP_SLUG}-${VERSION}-linux-x64.tar.gz"
             "${APP_SLUG}-${VERSION}-linux-x64.AppImage"
+            "CHANGELOG.md"
+            "SHA256SUMS.txt"
           )
           for asset in "${expected[@]}"; do
             if [ ! -f "release-assets/${asset}" ]; then
@@ -445,21 +495,25 @@ jobs:
             exit 1
           fi
 
-          args=(--draft --title "${APP_NAME} ${VERSION}")
+          args=(--title "${APP_NAME} ${VERSION}" --notes-file release-notes.md)
           if [ "$PRERELEASE" = "true" ]; then
             args+=(--prerelease)
+          else
+            args+=(--latest)
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "A release for ${TAG} already exists; replacing its assets."
+            echo "A release for ${TAG} already exists; updating its notes and assets."
             gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" "${args[@]}" --draft=false
           else
-            gh release create "$TAG" "${args[@]}" --generate-notes "${assets[@]}"
+            gh release create "$TAG" "${args[@]}" "${assets[@]}"
           fi
 
-          gh release view "$TAG" --json isDraft,isPrerelease,url \
-            --jq '"draft=\(.isDraft) prerelease=\(.isPrerelease) \(.url)"'
+          gh release view "$TAG" --json isDraft,isPrerelease,url,assets \
+            --jq '"draft=\(.isDraft) prerelease=\(.isPrerelease) assets=\(.assets | length) \(.url)"'
 
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
-            echo "::warning::Release ${TAG} is not a draft (it was published earlier); assets were updated but the release state was left unchanged."
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "false" ]; then
+            echo "::error::Release ${TAG} is still a draft; it was not published."
+            exit 1
           fi
