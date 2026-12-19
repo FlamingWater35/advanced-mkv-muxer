@@ -34,6 +34,16 @@ ATOM_TITLE_PATTERN = re.compile(r"<title>(.*?)</title>", re.DOTALL)
 
 
 @dataclass(frozen=True)
+class AppReleaseAsset:
+    """A downloadable file attached to an application release."""
+
+    name: str
+    url: str
+    size: int = 0
+    sha256: str = ""
+
+
+@dataclass(frozen=True)
 class AppRelease:
     """A published application release."""
 
@@ -41,6 +51,8 @@ class AppRelease:
     url: str
     name: str = ""
     notes: str = ""
+    tag: str = ""
+    assets: tuple[AppReleaseAsset, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -50,6 +62,8 @@ class AppUpdateStatus:
     update_available: bool
     release_url: str
     release_name: str = ""
+    release_tag: str = ""
+    release_assets: tuple[AppReleaseAsset, ...] = ()
 
 
 def _clean_text(text: str) -> str:
@@ -61,14 +75,39 @@ def release_from_github_api(payload: str) -> AppRelease | None:
     data = json.loads(payload)
     if not isinstance(data, dict):
         return None
-    version = parse_version(str(data.get("tag_name", "")))
+    tag = str(data.get("tag_name", "")).strip()
+    version = parse_version(tag)
     if not version:
         return None
+    assets = []
+    for item in data.get("assets") or []:
+        if not isinstance(item, dict):
+            continue
+        asset_name = str(item.get("name") or "").strip()
+        asset_url = str(item.get("browser_download_url") or "").strip()
+        if not asset_name or not asset_url:
+            continue
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        digest = str(item.get("digest") or "")
+        sha256 = ""
+        if digest.lower().startswith("sha256:"):
+            sha256 = digest.split(":", 1)[1].strip().lower()
+        assets.append(AppReleaseAsset(
+            name=asset_name,
+            url=asset_url,
+            size=size,
+            sha256=sha256,
+        ))
     return AppRelease(
         version=version,
         url=str(data.get("html_url") or LATEST_RELEASE_PAGE_URL),
         name=_clean_text(data.get("name", "")),
         notes=str(data.get("body") or ""),
+        tag=tag,
+        assets=tuple(assets),
     )
 
 
@@ -81,10 +120,13 @@ def release_from_releases_atom(feed: str) -> AppRelease | None:
             continue
         link_match = ATOM_LINK_PATTERN.search(entry)
         title_match = ATOM_TITLE_PATTERN.search(entry)
+        url = link_match.group(1) if link_match else LATEST_RELEASE_PAGE_URL
+        tag = url.rsplit("/", 1)[-1] if "/releases/tag/" in url else f"v{tag_match.group(1)}"
         releases.append(AppRelease(
             version=tag_match.group(1),
-            url=link_match.group(1) if link_match else LATEST_RELEASE_PAGE_URL,
+            url=url,
             name=_clean_text(title_match.group(1)) if title_match else "",
+            tag=tag,
         ))
     if not releases:
         return None
@@ -123,4 +165,6 @@ def check_for_app_update(current_version: str | None, fetch_text=fetch_url_text)
         update_available=is_newer(release.version, current_version),
         release_url=release.url or LATEST_RELEASE_PAGE_URL,
         release_name=release.name,
+        release_tag=release.tag,
+        release_assets=release.assets,
     )

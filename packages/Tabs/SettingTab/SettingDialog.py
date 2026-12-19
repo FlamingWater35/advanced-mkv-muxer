@@ -3,7 +3,7 @@ from PySide6 import QtGui
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QHBoxLayout, \
-    QGridLayout, QLabel, QPushButton, QCheckBox
+    QGridLayout, QLabel, QPushButton, QCheckBox, QApplication
 from packages.Startup.Options import Options, save_options, get_names_list_of_presets
 from packages.Startup.GlobalFiles import InfoIconPath
 from packages.Startup.GlobalIcons import SettingIcon
@@ -111,11 +111,26 @@ class SettingDialog(MyDialog):
     def signal_connect(self):
         self.yes_button.clicked.connect(self.click_yes)
         self.no_button.clicked.connect(self.click_no)
+        self.app_update_groupBox.restart_requested_signal.connect(self.restart_after_update)
         self.preset_tab_comboBox.current_tab_changed_signal.connect(self.change_current_preset_tab)
         self.preset_tab_comboBox.create_new_tab_signal.connect(self.create_new_preset_tab)
         self.preset_tab_delete_button.remove_tab_signal.connect(self.delete_current_tab)
         self.preset_tab_rename_button.rename_tab_signal.connect(self.update_current_preset_name)
         self.preset_tab_set_default_button.set_active_preset_signal.connect(self.update_default_preset)
+
+    def restart_after_update(self):
+        parent = self.parent()
+        window = parent.window() if parent is not None else None
+        if window is not None and hasattr(window, "shutdown_workers"):
+            try:
+                window.shutdown_workers()
+            except Exception:  # noqa: BLE001 - continue with the restart
+                pass
+        self.result = "Yes"
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def click_yes(self):
         if self.block_close_while_updating():
@@ -133,7 +148,7 @@ class SettingDialog(MyDialog):
     def block_close_while_updating(self):
         if self.app_update_groupBox.is_busy():
             self.app_update_groupBox.status_label.setText(
-                "Please wait for the update check to finish before closing this window."
+                "Please wait for the update to finish before closing this window."
             )
             return True
         if self.tools_update_groupBox.is_busy():

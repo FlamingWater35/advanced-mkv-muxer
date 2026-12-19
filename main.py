@@ -1,7 +1,19 @@
 # -*- coding: utf-8 -*-
+import sys
+
+from packages.ToolUpdates.AppSelfUpdate import (
+    cleanup_stale_update_workspaces,
+    run_update_helper_if_requested,
+)
+
+# A staged new build runs the application executable in helper mode to replace
+# a running Windows portable copy.  Do this before importing Qt so the helper
+# never creates a window or loads the GUI.
+if __name__ == "__main__" and run_update_helper_if_requested(sys.argv):
+    raise SystemExit(0)
+
 # import faulthandler
 import logging
-import sys
 from traceback import format_exception
 
 from packages.Startup.MainApplication import MainApplication
@@ -11,6 +23,7 @@ from packages.Startup.ChildProcesses import kill_child_processes
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
 from packages.Widgets.WarningDialog import WarningDialog
+from packages.ToolUpdates.AppUpdateService import app_update_service
 
 if sys.platform == "win32":
     import ctypes
@@ -53,6 +66,10 @@ def create_window():
 
 
 def run_application():
+    # Start the update check once the event loop is about to run, so a found
+    # update can show the indicator on the settings button without opening the
+    # settings dialog.
+    app_update_service.check_on_startup()
     app_execute = app.exec()
     # The window already stopped and joined its workers in closeEvent; this is
     # only a safety net for tools that outlived it.
@@ -81,6 +98,7 @@ def setup_logger():
 
 if __name__ == "__main__":
     setup_logger()
+    cleanup_stale_update_workspaces()
     create_application()
     setup_application_font()
     create_window()
